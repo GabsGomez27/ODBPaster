@@ -4,7 +4,7 @@ import os
 import queue
 import re
 import threading
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from ctypes import wintypes
 import tkinter as tk
@@ -17,9 +17,13 @@ HOTKEY_ID = 1
 MOD_CONTROL = 0x0002
 MOD_SHIFT = 0x0004
 MOD_NOREPEAT = 0x4000
+CLIPBOARD_POLL_INTERVAL_MS = 100
+CF_TEXT = 1
+CF_UNICODETEXT = 13
 
 DATE_FORMATS = (
     "%m/%d/%Y",
+    "%d/%m/%Y",
     "%m-%d-%Y",
     "%m.%d.%Y",
     "%m/%d/%y",
@@ -94,9 +98,86 @@ def normalize_dob_value(value):
     return None
 
 
+def calculate_age(dob_value, today=None):
+    normalized_dob = normalize_dob_value(dob_value)
+    if normalized_dob is None:
+        return None
+    birth_date = datetime.strptime(normalized_dob, "%m/%d/%Y").date()
+    current_date = today or date.today()
+    if birth_date > current_date:
+        return None
+    return (
+        current_date.year
+        - birth_date.year
+        - (
+            (current_date.month, current_date.day)
+            < (birth_date.month, birth_date.day)
+        )
+    )
+
+
+def has_colon_cancer_diagnosis(diagnostic):
+    return re.search(r"\b(?:colon|cancer)\b", diagnostic, re.IGNORECASE) is not None
+
+
+def colon_cancer_diagnosis_label(diagnostic):
+    labels = []
+    if re.search(r"\bcolon\b", diagnostic, re.IGNORECASE):
+        labels.append("COLON")
+    if re.search(r"\bcancer\b", diagnostic, re.IGNORECASE):
+        labels.append("CANCER")
+    return "/".join(labels)
+
+
+def age_recommended_referral_type(age):
+    return "COL" if age is not None and 45 <= age <= 74 else "OV"
+
+
 def format_phone_number(value):
     digits = re.sub(r"\D", "", value)
     return f"({digits[:3]}) {digits[3:6]}-{digits[6:]}"
+
+
+def read_windows_clipboard_text():
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = wintypes.LPVOID
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+    if not user32.OpenClipboard(None):
+        return None
+
+    try:
+        unicode_handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if unicode_handle:
+            data = kernel32.GlobalLock(unicode_handle)
+            if not data:
+                return None
+            try:
+                return ctypes.wstring_at(data)
+            finally:
+                kernel32.GlobalUnlock(unicode_handle)
+
+        text_handle = user32.GetClipboardData(CF_TEXT)
+        if not text_handle:
+            return None
+        data = kernel32.GlobalLock(text_handle)
+        if not data:
+            return None
+        try:
+            return ctypes.string_at(data).decode("mbcs")
+        finally:
+            kernel32.GlobalUnlock(text_handle)
+    finally:
+        user32.CloseClipboard()
 
 
 def choose_provider(exp, to, kp):
@@ -385,7 +466,7 @@ class NotepadApp:
         self.text.edit_reset()
         self.update_line_numbers()
         self.root.after(100, self.check_global_hotkey_events)
-        self.root.after(250, self.check_clipboard)
+        self.root.after(CLIPBOARD_POLL_INTERVAL_MS, self.check_clipboard)
         if self.global_dunk_shortcut.get():
             self.start_global_dunk_shortcut()
 
@@ -705,6 +786,10 @@ class NotepadApp:
         gutter_width = max(
             48,
             number_font.measure(f"NOTES {displayed_line_count}") + 10,
+            number_font.measure(
+                self.get_line_number_text(3, "DOB")
+            )
+            + 10,
         )
         self.line_numbers.configure(width=gutter_width)
 
@@ -718,7 +803,7 @@ class NotepadApp:
             line_number = int(line_index.split(".")[0])
             y = line_info[1]
             label, color = self.get_line_label(line_number, notes_end_line)
-            number_text = f"{label} {line_number}" if label else str(line_number)
+            number_text = self.get_line_number_text(line_number, label)
 
             self.line_numbers.create_text(
                 gutter_width - 5,
@@ -743,11 +828,18 @@ class NotepadApp:
                     gutter_width - 5,
                     y,
                     anchor="ne",
-                    text=f"{label} {line_number}" if label else str(line_number),
+                    text=self.get_line_number_text(line_number, label),
                     fill=color,
                     font=number_font,
                 )
                 last_line_y = y
+
+    def get_line_number_text(self, line_number, label):
+        if line_number == 3 and label:
+            age = calculate_age(self.line_value(3))
+            if age is not None:
+                return f"{age} {label} {line_number}"
+        return f"{label} {line_number}" if label else str(line_number)
 
     def on_text_key_release(self, event=None):
         dob_value = self.line_value(3)
@@ -802,6 +894,8 @@ class NotepadApp:
         self.set_font_size(11)
 
     def read_clipboard(self):
+        if os.name == "nt":
+            return read_windows_clipboard_text()
         try:
             return self.root.clipboard_get()
         except tk.TclError:
@@ -813,36 +907,40 @@ class NotepadApp:
         return None
 
     def check_clipboard(self):
-        sequence = self.read_clipboard_sequence()
-        clipboard_text = self.read_clipboard()
-        clipboard_changed = (
-            sequence != self.last_clipboard_sequence
-            if sequence is not None
-            else clipboard_text != self.last_clipboard
-        )
-        self.last_clipboard_sequence = sequence
-        self.last_clipboard = clipboard_text
+        try:
+            sequence = self.read_clipboard_sequence()
+            clipboard_text = self.read_clipboard()
+            clipboard_changed = (
+                sequence != self.last_clipboard_sequence
+                or clipboard_text != self.last_clipboard
+            )
+            self.last_clipboard_sequence = sequence
+            self.last_clipboard = clipboard_text
 
-        if clipboard_changed and clipboard_text is not None:
-            candidate = clipboard_text.strip()
-            self.last_text_capture = None
-            self.last_auto_capture_value = None
-            self.last_auto_capture_sequence = None
-            value_type = classify_clipboard_value(candidate)
-            if value_type:
-                captured = self.capture_recognized_value(candidate, value_type)
-            elif (
-                is_character_only_value(candidate)
-                and "\n" not in candidate
-                and "\r" not in candidate
-            ):
-                captured = self.capture_text_value(candidate)
-            else:
-                captured = False
-            if captured:
-                self.last_auto_capture_value = candidate
-                self.last_auto_capture_sequence = sequence
-        self.root.after(250, self.check_clipboard)
+            if clipboard_changed and clipboard_text is not None:
+                candidate = clipboard_text.strip()
+                self.last_text_capture = None
+                self.last_auto_capture_value = None
+                self.last_auto_capture_sequence = None
+                value_type = classify_clipboard_value(candidate)
+                if value_type:
+                    captured = self.capture_recognized_value(
+                        candidate,
+                        value_type,
+                    )
+                elif (
+                    is_character_only_value(candidate)
+                    and "\n" not in candidate
+                    and "\r" not in candidate
+                ):
+                    captured = self.capture_text_value(candidate)
+                else:
+                    captured = False
+                if captured:
+                    self.last_auto_capture_value = candidate
+                    self.last_auto_capture_sequence = sequence
+        finally:
+            self.root.after(CLIPBOARD_POLL_INTERVAL_MS, self.check_clipboard)
 
     def prompt_odb_values(self):
         dialog = tk.Toplevel(self.root)
@@ -979,6 +1077,110 @@ class NotepadApp:
         )
         dialog.geometry(f"+{x}+{y}")
 
+    def prompt_three_way_confirmation(self, message):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Confirm")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        ttk.Label(
+            dialog,
+            text=message,
+            wraplength=360,
+            justify="left",
+        ).grid(row=0, column=0, columnspan=3, padx=10, pady=(10, 6))
+
+        decision = {"value": None}
+
+        def finish(value):
+            decision["value"] = value
+            dialog.destroy()
+
+        correct_button = ttk.Button(
+            dialog,
+            text="Correct",
+            underline=0,
+            takefocus=True,
+            command=lambda: finish("correct"),
+        )
+        continue_button = ttk.Button(
+            dialog,
+            text="Continue without correcting",
+            underline=1,
+            takefocus=True,
+            command=lambda: finish("continue"),
+        )
+        cancel_button = ttk.Button(
+            dialog,
+            text="Cancel",
+            underline=1,
+            takefocus=True,
+            command=lambda: finish("cancel"),
+        )
+        for column, button in enumerate(
+            (correct_button, continue_button, cancel_button)
+        ):
+            button.grid(
+                row=1,
+                column=column,
+                padx=4,
+                pady=(4, 10),
+                sticky="ew",
+            )
+
+        def activate_focused_button(event=None):
+            focused = dialog.focus_get()
+            if focused == correct_button:
+                finish("correct")
+            elif focused == continue_button:
+                finish("continue")
+            elif focused == cancel_button:
+                finish("cancel")
+            return "break"
+
+        dialog.protocol("WM_DELETE_WINDOW", lambda: finish("cancel"))
+        dialog.bind("<Escape>", lambda event: finish("cancel"))
+        dialog.bind("<Alt-c>", lambda event: finish("correct"))
+        dialog.bind("<Alt-C>", lambda event: finish("correct"))
+        dialog.bind("<Alt-o>", lambda event: finish("continue"))
+        dialog.bind("<Alt-O>", lambda event: finish("continue"))
+        dialog.bind("<Alt-a>", lambda event: finish("cancel"))
+        dialog.bind("<Alt-A>", lambda event: finish("cancel"))
+        dialog.bind("<Return>", activate_focused_button)
+        dialog.bind("<KP_Enter>", activate_focused_button)
+
+        self.position_dialog_near_root(dialog)
+        dialog.grab_set()
+        correct_button.focus_set()
+        dialog.wait_window()
+
+        return decision["value"]
+
+    def confirm_age_referral_type(self, age, selected_ref_type, diagnostic):
+        selected_label = "COLON" if selected_ref_type == "COL" else "OV"
+        detected_label = colon_cancer_diagnosis_label(diagnostic)
+        decision = self.prompt_three_way_confirmation(
+            f"{detected_label} is detected, PT is {age} y/o and you selected "
+            f"{selected_label}. Continue?"
+        )
+        if decision == "correct":
+            return age_recommended_referral_type(age)
+        if decision == "continue":
+            return selected_ref_type
+        return None
+
+    def confirm_new_patient_status(self, kp_detected, selected_new_pt):
+        expected_new_pt = "No" if kp_detected else "Yes"
+        kp_status = "detected" if kp_detected else "not detected"
+        patient_status = "New PT" if selected_new_pt == "Yes" else "Old PT"
+        decision = self.prompt_three_way_confirmation(
+            f"KP is {kp_status} and you indicated {patient_status}. Continue?"
+        )
+        if decision == "correct":
+            return expected_new_pt
+        if decision == "continue":
+            return selected_new_pt
+        return None
+
     def dunk_on_odb(self):
         if self.odb_running or self.odb_prompt_open:
             return
@@ -1008,6 +1210,46 @@ class NotepadApp:
         if odb_options is None:
             return
         ref_type = odb_options["ref_type"]
+        kp_detected = bool(self.line_value(10).strip())
+        expected_new_pt = "No" if kp_detected else "Yes"
+        if odb_options["new_pt"] != expected_new_pt:
+            self.odb_prompt_open = True
+            try:
+                corrected_new_pt = self.confirm_new_patient_status(
+                    kp_detected,
+                    odb_options["new_pt"],
+                )
+            finally:
+                self.odb_prompt_open = False
+            if corrected_new_pt is None:
+                return
+            odb_options["new_pt"] = corrected_new_pt
+            if corrected_new_pt != self.new_pt_var.get():
+                self.new_pt_var.set(corrected_new_pt)
+                self.new_pt_combo.configure(style="TCombobox")
+
+        patient_age = calculate_age(self.line_value(3))
+        diagnostic = self.line_value(11).strip()
+        if (
+            patient_age is not None
+            and has_colon_cancer_diagnosis(diagnostic)
+            and ref_type != age_recommended_referral_type(patient_age)
+        ):
+            self.odb_prompt_open = True
+            try:
+                resolved_ref_type = self.confirm_age_referral_type(
+                    patient_age,
+                    ref_type,
+                    diagnostic,
+                )
+            finally:
+                self.odb_prompt_open = False
+            if resolved_ref_type is None:
+                return
+            ref_type = resolved_ref_type
+            if ref_type != odb_options["ref_type"]:
+                self.ref_type_var.set(ref_type)
+                self.ref_type_combo.configure(style="TCombobox")
 
         provider = choose_provider(
             self.line_value(9),
@@ -1029,6 +1271,7 @@ class NotepadApp:
             "referral_receipt_date": referral_date,
             "provider": provider,
             "Diagnostic": self.line_value(11).strip(),
+            "notes": self.notes_value(),
         }
 
         self.odb_running = True
@@ -1101,6 +1344,15 @@ class NotepadApp:
             f"{line_number}.0",
             f"{line_number}.0 lineend",
         )
+
+    def notes_value(self):
+        line_count = int(self.text.index("end-1c").split(".")[0])
+        notes_end_line = self.get_notes_end_line(line_count)
+        notes = (
+            self.line_value(line_number).strip()
+            for line_number in range(12, notes_end_line + 1)
+        )
+        return " | ".join(note for note in notes if note)
 
     def ensure_line_exists(self, line_number):
         while int(self.text.index("end-1c").split(".")[0]) < line_number:

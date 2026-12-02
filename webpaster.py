@@ -294,6 +294,19 @@ def ejecutar_automatizacion(
                 page.fill('input[name="email"], textarea[name="email"]', datos_archivo["email"])
 
             check_cancelled(cancel_event, page)
+            if datos_archivo.get("notes"):
+                try:
+                    page.fill(
+                        'textarea[name="notes"]',
+                        datos_archivo["notes"],
+                    )
+                except AutomationCancelled:
+                    raise
+                except Exception as e:
+                    print(f"⚠️ Error en Notes: {e}")
+                    field_errors.append(f"Notes: {e}")
+
+            check_cancelled(cancel_event, page)
             if datos_archivo["provider"]:
                 try:
                     label_elem = page.locator("label:has-text('Provider')")
