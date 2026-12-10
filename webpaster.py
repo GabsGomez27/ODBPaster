@@ -6,6 +6,11 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from app_logging import configure_app_logging
+
+
+logger = configure_app_logging()
+
 
 class AutomationCancelled(Exception):
     pass
@@ -187,6 +192,10 @@ def ejecutar_automatizacion(
                 except AutomationCancelled:
                     raise
                 except Exception as e:
+                    logger.exception(
+                        "Could not fill referral template field %s",
+                        nombre_campo,
+                    )
                     print(f"⚠️ Advertencia en plantilla {nombre_campo}: {e}")
                     field_errors.append(f"{nombre_campo}: {e}")
 
@@ -214,6 +223,7 @@ def ejecutar_automatizacion(
                 except AutomationCancelled:
                     raise
                 except Exception as e:
+                    logger.exception("Could not fill New Patient")
                     print(f"⚠️ Error en New Patient: {e}")
                     field_errors.append(f"New Patient: {e}")
 
@@ -234,6 +244,7 @@ def ejecutar_automatizacion(
                 except AutomationCancelled:
                     raise
                 except Exception as e:
+                    logger.exception("Could not fill Referral Receipt Date")
                     print(f"⚠️ Error en referral_receipt_date: {e}")
                     field_errors.append(f"Referral Receipt Date: {e}")
 
@@ -258,6 +269,7 @@ def ejecutar_automatizacion(
                 except AutomationCancelled:
                     raise
                 except Exception as e:
+                    logger.exception("Could not fill Diagnostic")
                     print(f"⚠️ Error en Diagnostic: {e}")
                     field_errors.append(f"Diagnostic: {e}")
 
@@ -282,6 +294,7 @@ def ejecutar_automatizacion(
                 except AutomationCancelled:
                     raise
                 except Exception as e:
+                    logger.exception("Could not fill DOB")
                     print(f"⚠️ Error en dob: {e}")
                     field_errors.append(f"DOB: {e}")
 
@@ -303,6 +316,7 @@ def ejecutar_automatizacion(
                 except AutomationCancelled:
                     raise
                 except Exception as e:
+                    logger.exception("Could not fill Notes")
                     print(f"⚠️ Error en Notes: {e}")
                     field_errors.append(f"Notes: {e}")
 
@@ -322,6 +336,7 @@ def ejecutar_automatizacion(
                 except AutomationCancelled:
                     raise
                 except Exception as e:
+                    logger.exception("Could not fill Provider")
                     print(f"⚠️ Error en Provider: {e}")
                     field_errors.append(f"Provider: {e}")
 

@@ -10,6 +10,8 @@ from ctypes import wintypes
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
+from app_logging import configure_app_logging
+
 
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
@@ -184,7 +186,7 @@ def choose_provider(exp, to, kp):
     exp_value = exp.strip()
     to_value = to.strip()
     kp_value = kp.strip()
-    if is_character_only_value(exp_value):
+    if exp_value and any(character.isalpha() for character in exp_value):
         return exp_value
 
     to_is_special = (
@@ -1286,6 +1288,9 @@ class NotepadApp:
                     ejecutar_automatizacion,
                 )
             except Exception as error:
+                configure_app_logging().exception(
+                    "Could not load the ODB automation module"
+                )
                 self.odb_result_queue.put(("error", str(error)))
                 return
 
@@ -1299,6 +1304,9 @@ class NotepadApp:
             except AutomationCancelled as error:
                 self.odb_result_queue.put(("cancelled", str(error)))
             except Exception as error:
+                configure_app_logging().exception(
+                    "ODB automation failed"
+                )
                 self.odb_result_queue.put(("error", str(error)))
             else:
                 self.odb_result_queue.put(("success", "Referral sent successfully."))
@@ -1713,7 +1721,14 @@ class NotepadApp:
 
 
 def main():
+    logger = configure_app_logging()
     root = tk.Tk()
+    root.report_callback_exception = lambda exc_type, exc_value, exc_traceback: (
+        logger.error(
+            "Tkinter callback exception",
+            exc_info=(exc_type, exc_value, exc_traceback),
+        )
+    )
     NotepadApp(root)
     root.mainloop()
 
